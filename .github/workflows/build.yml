@@ -2,7 +2,8 @@ name: ChessVision APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -10,28 +11,35 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-            - name: Use preinstalled Android SDK
-        run: echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Install Android SDK
+      - name: Prepare Android SDK
+        shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          echo "Android SDK: $ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms"
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
+          fi
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Create ChessVision
+      - name: Create Android project
+        shell: bash
         run: |
           mkdir -p app/src/main/java/com/chessvision/app
 
@@ -43,12 +51,14 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositories {
                   google()
                   mavenCentral()
               }
           }
+
           rootProject.name = "ChessVision"
           include ':app'
           EOF
@@ -72,26 +82,37 @@ jobs:
                   applicationId "com.chessvision.app"
                   minSdk 26
                   targetSdk 35
-                  versionCode 1
-                  versionName "0.1"
+                  versionCode 2
+                  versionName "0.2"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
               }
           }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <application
                   android:label="ChessVision"
                   android:theme="@android:style/Theme.Material.NoActionBar">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
+
                   </activity>
+
               </application>
+
           </manifest>
           EOF
 
@@ -102,112 +123,184 @@ jobs:
           import android.os.Bundle;
           import android.widget.*;
           import android.graphics.*;
-          import android.view.Gravity;
+          import android.view.*;
           import android.content.Intent;
           import android.net.Uri;
+          import java.io.InputStream;
 
           public class MainActivity extends Activity {
 
               LinearLayout layout;
               ImageView board;
+              TextView status;
+              Bitmap original;
+              SeekBar position;
 
               @Override
-              public void onCreate(Bundle state) {
+              protected void onCreate(Bundle state) {
                   super.onCreate(state);
 
                   ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(Color.parseColor("#101820"));
+
                   layout = new LinearLayout(this);
                   layout.setOrientation(LinearLayout.VERTICAL);
                   layout.setGravity(Gravity.CENTER_HORIZONTAL);
-                  layout.setPadding(36,100,36,80);
-                  layout.setBackgroundColor(Color.rgb(17,24,39));
+                  layout.setPadding(32,110,32,100);
 
-                  text("♞ ChessVision",32,"#69E59B");
-                  text("Шахматный помощник • v0.1",16,"#FFFFFF");
-                  text("Начальная позиция • Белые снизу",16,"#B5C5D8");
+                  text("♞ ChessVision",34,"#70E6A1");
+                  text("Шахматный помощник",19,"#FFFFFF");
+                  text("Версия 0.2",14,"#A1B2C4");
+
+                  status = text("Выберите скриншот шахматной доски",
+                      16,"#70E6A1");
 
                   board = new ImageView(this);
                   board.setAdjustViewBounds(true);
                   layout.addView(board,
                       new LinearLayout.LayoutParams(-1,-2));
 
-                  Button load = new Button(this);
-                  load.setText("Загрузить скриншот доски");
+                  Button load = button("Загрузить скриншот");
+
                   load.setOnClickListener(v -> {
-                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                      i.addCategory(Intent.CATEGORY_OPENABLE);
-                      i.setType("image/*");
-                      startActivityForResult(i,100);
+                      Intent intent =
+                          new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                      intent.setType("image/*");
+                      startActivityForResult(intent,100);
                   });
-                  layout.addView(load);
 
-                  Button analysis = new Button(this);
-                  analysis.setText("Открыть анализатор Stockfish");
+                  text("Настройка положения доски",16,"#FFFFFF");
+
+                  position = new SeekBar(this);
+                  position.setMax(1000);
+                  position.setProgress(576);
+                  layout.addView(position,
+                      new LinearLayout.LayoutParams(-1,-2));
+
+                  position.setOnSeekBarChangeListener(
+                      new SeekBar.OnSeekBarChangeListener() {
+                          public void onProgressChanged(
+                              SeekBar s,int p,boolean user){
+                              if(user) crop();
+                          }
+
+                          public void onStartTrackingTouch(SeekBar s){}
+
+                          public void onStopTrackingTouch(SeekBar s){}
+                      });
+
+                  Button reset = button("Сбросить положение");
+
+                  reset.setOnClickListener(v -> {
+                      position.setProgress(576);
+                      crop();
+                  });
+
+                  Button analysis = button("Открыть Stockfish в браузере");
+
                   analysis.setOnClickListener(v -> {
-                      Intent i = new Intent(Intent.ACTION_VIEW,
+                      Intent intent = new Intent(
+                          Intent.ACTION_VIEW,
                           Uri.parse("https://lichess.org/analysis"));
-                      startActivity(i);
+                      startActivity(intent);
                   });
-                  layout.addView(analysis);
 
-                  text("Redmi Note 11 Pro",16,"#69E59B");
-                  text("Тестовая версия. Автораспознавание ещё не подключено.",
-                      14,"#AABBCD");
+                  text("Настройка для Redmi Note 11 Pro",
+                      15,"#70E6A1");
+
+                  text("Тестовая версия. Распознавание фигур и автоматический анализ пока не подключены.",
+                      14,"#A1B2C4");
 
                   scroll.addView(layout);
                   setContentView(scroll);
               }
 
-              void text(String value,int size,String color){
+              Button button(String label){
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(17);
+                  b.setTextColor(Color.WHITE);
+                  b.setBackgroundColor(Color.parseColor("#237A50"));
+
+                  LinearLayout.LayoutParams params =
+                      new LinearLayout.LayoutParams(-1,-2);
+
+                  params.setMargins(8,16,8,16);
+                  layout.addView(b,params);
+                  return b;
+              }
+
+              TextView text(String value,int size,String color){
                   TextView t = new TextView(this);
                   t.setText(value);
                   t.setTextSize(size);
                   t.setTextColor(Color.parseColor(color));
                   t.setGravity(Gravity.CENTER);
-                  t.setPadding(10,24,10,24);
+                  t.setPadding(8,22,8,22);
                   layout.addView(t);
+                  return t;
+              }
+
+              void crop(){
+                  if(original==null) return;
+
+                  int side = Math.min(
+                      original.getWidth(),original.getHeight());
+
+                  int maxTop = original.getHeight()-side;
+                  int top = Math.round(
+                      maxTop*position.getProgress()/1000f);
+
+                  int left = (original.getWidth()-side)/2;
+
+                  Bitmap result = Bitmap.createBitmap(
+                      original,left,top,side,side);
+
+                  board.setImageBitmap(result);
+                  status.setText("Область доски: "+side+" × "+side);
               }
 
               @Override
-              protected void onActivityResult(int request,int result,
-                  Intent data){
+              protected void onActivityResult(
+                  int request,int result,Intent data){
+
                   super.onActivityResult(request,result,data);
 
-                  if(request==100 && result==RESULT_OK &&
-                      data!=null && data.getData()!=null){
-                      try(java.io.InputStream input =
-                          getContentResolver().openInputStream(data.getData())){
+                  if(request!=100 || result!=RESULT_OK ||
+                      data==null || data.getData()==null) return;
 
-                          Bitmap image = BitmapFactory.decodeStream(input);
-                          if(image==null) throw new Exception();
+                  try(InputStream stream =
+                      getContentResolver().openInputStream(
+                          data.getData())){
 
-                          int width = image.getWidth();
-                          int top = Math.round(width*760f/1080f);
+                      original = BitmapFactory.decodeStream(stream);
 
-                          if(top+width<=image.getHeight()){
-                              Bitmap crop = Bitmap.createBitmap(
-                                  image,0,top,width,width);
-                              board.setImageBitmap(crop);
-                          }else{
-                              board.setImageBitmap(image);
-                          }
-
-                      }catch(Exception e){
-                          Toast.makeText(this,
-                              "Не удалось открыть изображение",
-                              Toast.LENGTH_LONG).show();
+                      if(original==null){
+                          status.setText("Ошибка изображения");
+                          return;
                       }
+
+                      crop();
+
+                  }catch(Exception e){
+                      status.setText("Не удалось открыть файл");
                   }
               }
           }
           EOF
 
-      - name: Build APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build ChessVision APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Save APK
+      - name: Rename APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk ChessVision.apk
+
+      - name: Upload ChessVision APK
         uses: actions/upload-artifact@v4
         with:
-          name: ChessVision-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ChessVision
+          path: ChessVision.apk
           if-no-files-found: error
